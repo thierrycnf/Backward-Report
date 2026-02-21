@@ -1,0 +1,209 @@
+---
+title: "Recreated Report"
+author: "Cruz Fru"
+format: html
+editor: visual
+toc: true
+execute: 
+  echo: false
+---
+
+```{r}
+library(tidyverse)
+library(knitr)
+library(readr)
+library(dplyr)
+library(ggplot2)
+```
+
+# Scottish Census Analysis 2022
+
+## Introduction
+
+![Logo for Scotland’s Census](https://www.scotlandscensus.gov.uk/static/img/og-image.png)
+
+This report contains an analysis of the 2022 Scottish Census Data, focusing on questions relating to national identity, analysed by age and region.
+
+### Sources of data
+
+1.  [2022 output area data](https://www.scotlandscensus.gov.uk/documents/2022-output-area-data/). This is the data in file OA22_SPR25.csv. It contains the Output Area codes (see below) and which of 16 Regions they are in.
+2.  [Census Index - Pre-operative Scottish Parliamentary Regions and Constituencies 2025](https://www.nrscotland.gov.uk/publications/2022-census-geography-products/). This is in the data in file OA22_SPC25.csv. It contains the Output Area codes and which of 73 constituencies they are in.
+3.  [National Identity](https://www.scotlandscensus.gov.uk/documents/2022-output-area-data/). This is in the data file UV202 - National Identity.csv. It contains a count of how many people in each Output Area answered each National Identity category.
+
+## Region
+
+The Census results are provided broken down into Output Areas. According to [data.gov.uk](data.gov.uk):
+
+> Output Areas (OAs) are the key geography for dissemination of small area statistics from the Census. OAs are large enough for Census statistics to be released without infringing confidentiality. They are designed to have relatively small numbers of households (in the range of 25 to 89) and population (\>=60), while nesting within Council areas. They also act as the basic “building-blocks” for the creation of other geographies such as Data Zones. There are 46,363 Census 2022 OAs in Scotland.
+
+Each OA is associated with one of eight Parliamentary Regions (see Table 1). Output Areas are not based on how big places are on the map but on how many people and households live there, so regions with more OAs are simply those that contain more residents and homes. This means a densely populated urban region like Glasgow needs many small OAs packed into a small land area, whereas a sparsely populated region like Highlands and Islands can cover the same number of people with fewer OAs that are physically much larger.
+
+```{r}
+regions = read_csv("OA22_SPR25.csv", show_col_types = FALSE) %>%
+  rename(region = ScottishParliamentaryRegion2025Name)
+region_counts <- regions %>%
+  count(region) %>%
+  arrange(desc(n))
+
+kable(region_counts, caption = "Table 1: Number of Output Areas per Parliamentary Region")
+```
+
+## National Identity
+
+In the 2022 edition of Scotland’s Census 2022 respondents were asked a “national identity” question in addition to ethnicity. You can read more about how the question was asked and the response categories via [scotlandscensus.gov.uk](scotlandscensus.gov.uk).
+
+Across all people and regions, the most common identity was “Scottish identity only” with 65.47% of Census respondents indicating this as their national identity (see Table 2).
+
+```{r}
+id_raw <- suppressWarnings(suppressMessages(read_csv("UV202 - National Identity.csv", skip = 4, show_col_types = FALSE)))
+
+oa_col <- names(id_raw)[1]
+
+id <- id_raw %>%
+  rename(OutputArea2022Code = all_of(oa_col)) %>%
+  mutate(across(where(is.character), ~ na_if(.x, "-"))) %>%  # only character cols
+  mutate(across(-OutputArea2022Code, ~ as.numeric(.x))) %>%  # make counts numeric
+  mutate(across(-OutputArea2022Code, ~ replace_na(.x, 0)))
+
+total_people <- sum(id$`All people`, na.rm = TRUE)
+
+table2 <- id %>%
+  summarise(across(-c(OutputArea2022Code, `All people`), ~ sum(.x, na.rm = TRUE))) %>%
+  pivot_longer(everything(), names_to = "identity", values_to = "Number") %>%
+  mutate(Percent = round(100 * Number / total_people, 2)) %>%
+  arrange(desc(Percent))
+
+top_identity <- table2$identity[1]
+top_percent  <- table2$Percent[1]
+
+kable(table2, caption = "Table 2: National identity across all OAs")
+```
+
+## National Identity by Region
+
+This analysis looks at national identity by region, for the two most common responses (Scottish identity only and British identity only).
+```{r}
+regions_clean <- suppressMessages(read_csv("OA22_SPR25.csv", show_col_types = FALSE)) %>%
+  rename(region = ScottishParliamentaryRegion2025Name) %>%
+  select(OutputArea2022Code, region)
+
+identity_region <- id %>%
+  left_join(regions_clean, by = "OutputArea2022Code")
+
+table3 <- identity_region %>%
+  filter(!is.na(region)) %>%
+  group_by(region) %>%
+  summarise(
+    total = sum(`All people`, na.rm = TRUE),
+    scottish = sum(`Scottish identity only`, na.rm = TRUE),
+    british  = sum(`British identity only`, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    `Scottish identity only` = round(100 * scottish / total, 2),
+    `British identity only`  = round(100 * british  / total, 2)
+  ) %>%
+  select(region, `Scottish identity only`, `British identity only`) %>%
+  arrange(desc(`Scottish identity only`))
+
+kable(table3, caption = "Table 3: National identity for Scottish and British identity only by region (expressed in percent)")
+```
+
+```{r}
+#| fig-cap: "Figure 1: National Identity by Region"
+library(ggplot2)
+
+plot_data <- table3 %>%
+  pivot_longer(
+    cols = -region,
+    names_to = "identity",
+    values_to = "percent"
+  )
+
+ggplot(plot_data, aes(x = region, y = percent, fill = identity)) +
+  geom_col() +
+  labs(
+    title = "Identity by Region",
+    x = "",
+    y = "Percent"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 5))
+```
+
+## The relationship between Scottish and British identity
+
+This plot shows the relationship between the percent of people who indicated a Scottish only identity vs a British only identity in each of the 73 parliamentary constituencies. A few of the notable outliers are annotated on the plot.
+
+```{r}
+#| fig-cap: "Figure 2: British vs Scottish Identity by Constituency"
+#| fig-width: 14
+#| fig-height: 9
+constituencies <- suppressMessages(read_csv("OA22_SPC25.csv", show_col_types = FALSE)) %>%
+  rename(constituency = ScottishParliamentaryConstituency2025Name) %>%
+  select(OutputArea2022Code, constituency)
+
+id_const <- id %>%
+  left_join(constituencies, by = "OutputArea2022Code") %>%
+  filter(!is.na(constituency))
+
+const_pct <- id_const %>%
+  group_by(constituency) %>%
+  summarise(
+    total = sum(`All people`, na.rm = TRUE),
+    scottish = sum(`Scottish identity only`, na.rm = TRUE),
+    british  = sum(`British identity only`, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    scottish_pct = 100 * scottish / total,
+    british_pct  = 100 * british  / total
+  )
+
+labels <- const_pct %>%
+  filter(constituency %in% c("Edinburgh Central",
+                            "Edinburgh North and Leith",
+                            "Aberdeen Central",
+                            "Glasgow Central",
+                            "Dundee City West",
+                            "Eastwood",
+                            "Edinburgh Southern")) 
+
+ggplot(const_pct, aes(x = scottish_pct, y = british_pct)) +
+  geom_point(size = 2.2, colour = "black") +
+
+  geom_text(
+    data = labels,
+    aes(label = constituency),
+    size = 3.5,
+    vjust = 1.1,
+    check_overlap = TRUE
+  ) +
+
+  scale_x_continuous(breaks = seq(35, 80, 5)) +
+  scale_y_continuous(breaks = seq(10, 18, 2)) +
+
+  coord_cartesian(
+    xlim = c(35, 80),
+    ylim = c(10, 18)
+  ) +
+
+  labs(
+    title = "Scottish identity vs British identity only",
+    subtitle = "Percent %",
+    x = "Scottish identity only",
+    y = "British identity only"
+  ) +
+
+  theme_minimal(base_size = 13)
+```
+
+## Analysis and interpretation
+
+Taken together, these results suggest a national identity landscape in Scotland that is both strongly Scottish and regionally differentiated. Across all output areas, around two thirds of residents identify as “Scottish only”, with a much smaller but non-trivial minority choosing “British only”, and relatively few selecting a mixed Scottish–British identity.
+
+This pattern is consistent with the official 2022 Census release, which reports increases since 2011 in both exclusively Scottish and exclusively British identities, alongside a marked decline in people who describe themselves as both Scottish and British, pointing to a shift away from hybrid identities towards more singular ones.
+
+Regionally, every parliamentary region has a majority of “Scottish only” identifiers, but the strength of that majority varies. Central Scotland and Lothians West sits at the top of the range, whereas Edinburgh and Lothians East has a noticeably lower proportion of “Scottish only” identifiers and one of the highest proportions selecting “British only”, a pattern that aligns with evidence that areas with higher inward migration and stronger social and economic ties to the rest of the UK tend to show a more mixed or British-leaning profile.
+
+The constituency-level scatterplot reinforces this picture, suggesting a broad trade-off between Scottish-only and British-only identities, with urban seats such as Edinburgh Central, Glasgow Central and Aberdeen Central standing out as outliers where British identification is relatively higher for a given level of Scottish identification. In these urban centres, a smaller proportion of the data is explained by these two categories, that is, there are more people who responded that their national identity was in another category.
